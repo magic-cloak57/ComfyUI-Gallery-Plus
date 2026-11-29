@@ -1,0 +1,45 @@
+# ---- Python / 虚拟环境 ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- 环境与密钥 ----
+.env
+.env.*
+!.env.example
+
+# ---- 运行数据（SQLite 库、缩略图，不入库）----
+data/
+/input/
+/output/
+/user/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# ---- 本地服务输出日志（随时由重启命令重定向生成，不入库）----
+am_server.log
+am_server_err.log
+
+# ---- 测试验收数据 ----
+test_data/
+
+# ---- 构建产物（build_plugin.py 生成的自包含插件）----
+build/
+
+# ---- IDE / 编辑器 ----
+.idea/
+.vscode/
+*.swp
+*.swn
+.workbuddy
+# ---- 系统 ----
+.DS_Store

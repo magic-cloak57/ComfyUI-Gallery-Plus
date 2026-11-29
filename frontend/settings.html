@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>设置 · 画镜 Plus</title>
+  <link rel="icon" type="image/x-icon" href="assets/icons/favicon.ico" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/icon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="assets/icons/icon-16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png" />
+  <!-- 提前设置主题，避免刷新时亮/暗色闪烁 -->
+  <script>
+    try { document.documentElement.setAttribute("data-theme", localStorage.getItem("am-theme") || "light"); } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="themes.css" />
+  <script src="mock-data.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script defer src="vendor/alpine.min.js"></script>
+</head>
+<body>
+<div class="sticky-head"><div id="topnav"></div></div>
+
+<div class="page" x-data="Settings" x-init="init()">
+  <h2 style="margin-top:0">设置</h2>
+  <div class="setup-grid">
+    <!-- 图片目录（链接式实时同步） -->
+    <div class="card pad">
+      <h3 style="margin-top:0">图片目录</h3>
+      <p class="muted">输入本地图片目录路径，点击「添加」入库并自动扫描；图片以链接方式实时同步本地增删。</p>
+      <div class="btn-row">
+        <input type="text" x-model="newRoot" placeholder="/path/to/comfyui/outputs" @keydown.enter="addRootManual()" style="flex:1" />
+        <button class="btn primary" @click="addRootManual()">添加</button>
+      </div>
+      <div class="btn-row mt">
+        <button class="btn" @click="scan()" :disabled="scanning">立即重新扫描</button>
+      </div>
+      <div class="progress" x-show="scanning"><i :style="'width:'+progress+'%'"></i></div>
+      <div class="muted mt" x-show="scanning" x-text="scanProgressText()"></div>
+      <div class="muted mt" x-show="doneMsg" style="color:var(--special)" x-text="doneMsg"></div>
+
+      <!-- 已注册路径列表（可删除） -->
+      <div class="mt" x-show="cfg.scanRoots.length">
+        <div class="muted" style="font-size:12px;font-weight:600">已注册的图片目录</div>
+        <template x-for="(r,i) in cfg.scanRoots" :key="r">
+          <div class="root-row">
+            <span class="root-path" x-text="r" :data-tip="r"></span>
+            <button class="icon-btn" data-tip="移除该目录" @click.stop="removeRootPath(r)">×</button>
+          </div>
+        </template>
+      </div>
+
+      <!-- 已扫描的文件夹（隐藏 0 条图片项；随图片目录增删联动重新扫描） -->
+      <div class="mt" x-show="scannedFilters().length">
+        <div class="muted" style="font-size:12px;font-weight:600">已扫描的文件夹</div>
+        <div class="chips">
+          <template x-for="f in scannedFilters()" :key="f.id">
+            <span class="chip folder-hide" :class="{'dim': f.hidden}" :data-tip="f.hidden ? '已隐藏，点击恢复' : '点击隐藏该文件夹'"
+                  @click="toggleHide(f)"><span x-text="f.name + ' (' + f.count + ')'"></span></span>
+          </template>
+        </div>
+      </div>
+
+      <!-- 导入保存目录（浏览器导入/拖拽图片的归宿） -->
+      <div class="mt" style="border-top:1px solid var(--border);padding-top:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px">
+          <b style="font-size:14px">导入保存目录</b>
+          <span class="muted" style="font-size:12px">选择本地文件夹，拖拽到图库的图片将保存进该文件夹</span>
+        </div>
+        <div class="btn-row mt">
+          <input type="text" x-model="cfg.importDir" placeholder="/path/to/import" style="flex:1"
+                 @keydown.enter="saveImportDir()" @change="saveImportDir()" />
+        </div>
+        <div class="muted mt" style="font-size:12px" x-text="importDirHint"></div>
+      </div>
+    </div>
+
+    <!-- 主题外观 -->
+    <div class="card pad">
+      <h3 style="margin-top:0">主题</h3>
+      <p class="muted">选择站点外观主题；偏好会持久化，下次进入仍保留上次选择。</p>
+      <div class="theme-grid" x-cloak>
+        <template x-for="th in themes" :key="th.key">
+          <button class="theme-option" :class="{active: cfg.theme===th.key}"
+                  :data-tip="th.desc" @click="pickTheme(th.key)">
+            <span class="theme-swatch" x-html="th.swatch"></span>
+            <span class="theme-name" x-text="th.label"></span>
+            <svg class="theme-check" x-show="cfg.theme===th.key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          </button>
+        </template>
+      </div>
+      <div class="muted mt" style="font-size:12px">Claude 风格采用暖米白底色与陶土橙强调色，还原 Claude.ai 的观感。</div>
+    </div>
+
+    <!-- JPG 有损压缩 -->
+    <div class="card pad">
+      <h3 style="margin-top:0">JPG 压缩</h3>
+      <p class="muted">JPG 有损压缩，会丢失图片工作流信息</p>
+      <label class="field">
+        <span>压缩结果处理</span>
+        <select x-model="cfg.compressMode" @change="saveCompress()">
+          <option value="new">存为新图</option>
+          <option value="overwrite">覆盖原图</option>
+        </select>
+      </label>
+      <label class="field">
+        <span style="display:flex;justify-content:space-between;align-items:center">
+          <span>JPG 质量</span>
+          <b x-text="cfg.compressQuality"></b>
+        </span>
+        <input type="range" min="60" max="95" step="1" x-model="cfg.compressQuality"
+               @change="saveCompress()" style="width:100%" />
+        <span class="muted">质量越高体积越大画质越好；默认 80。透明区域会填为白色。</span>
+      </label>
+    </div>
+
+    <!-- 大模型配置（按角色混搭厂商） -->
+    <div class="card pad">
+      <h3 style="margin-top:0">大模型</h3>
+      <p class="muted">文本 / 视觉 各角色可分别选择不同厂商、独立配置，自由混搭。</p>
+      <template x-for="r in roles" :key="r.key">
+        <div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap">
+            <b x-text="r.label" style="white-space:nowrap"></b>
+            <!-- 单角色连通性测试结果：紧贴角色标签（成功绿/失败红/测试中灰） -->
+            <span x-show="testing && !testState[r.key]" class="status-inline" style="white-space:nowrap">测试中…</span>
+            <span x-show="!testing && testState[r.key]"
+                  :class="testState[r.key] && testState[r.key].ok ? 'status-inline ok' : 'status-inline bad'"
+                  x-text="testState[r.key] && testState[r.key].ok ? '连接成功' : '连接失败'"
+                  style="white-space:nowrap"></span>
+            <span style="flex:1"></span>
+            <div class="dropdown">
+              <button class="dropdown-btn" :class="{open:vendorOpen===r.key}" @click="vendorOpen = vendorOpen===r.key ? null : r.key">
+                <span x-text="vendorLabel(r.key)"></span>
+                <svg class="chev" :class="{up:vendorOpen===r.key}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="dropdown-menu" x-show="vendorOpen===r.key" x-cloak>
+                <button class="dropdown-item" :class="{active: cfg.llm[r.key].vendor==='deepseek'}" @click="pickVendor(r.key,'deepseek')">DeepSeek</button>
+                <button class="dropdown-item" :class="{active: cfg.llm[r.key].vendor==='qwen'}" @click="pickVendor(r.key,'qwen')">通义千问 Qwen</button>
+                <button class="dropdown-item" :class="{active: cfg.llm[r.key].vendor==='glm'}" @click="pickVendor(r.key,'glm')">智谱 GLM</button>
+                <button class="dropdown-item" :class="{active: cfg.llm[r.key].vendor==='openai'}" @click="pickVendor(r.key,'openai')">OpenAI</button>
+                <button class="dropdown-item" :class="{active: cfg.llm[r.key].vendor==='custom'}" @click="pickVendor(r.key,'custom')">自定义</button>
+              </div>
+            </div>
+          </div>
+          <div class="muted" style="font-size:12px;margin-bottom:8px" x-text="r.desc"></div>
+          <div class="muted" x-show="testState[r.key] && testState[r.key].msg"
+                x-text="testState[r.key] && testState[r.key].msg"
+                style="font-size:12px;margin-bottom:6px"></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <label class="field" style="margin:0">
+              <span>Base URL</span>
+              <input type="text" x-model="cfg.llm[r.key].baseUrl" placeholder="https://…/v1"
+                     @change="saveRoleLLM(r.key)" style="font-size:12px" />
+            </label>
+            <label class="field" style="margin:0">
+              <span>API Key</span>
+              <div style="display:flex;gap:6px">
+                <input :type="cfg.llm[r.key].showKey ? 'text' : 'password'" x-model="cfg.llm[r.key].apiKey"
+                       placeholder="sk-…" @change="saveRoleLLM(r.key)" style="font-size:12px;flex:1" />
+                <button class="btn sm" type="button" data-tip="显示 / 隐藏 API Key"
+                        @click="cfg.llm[r.key].showKey = !cfg.llm[r.key].showKey">
+                  <svg x-show="!cfg.llm[r.key].showKey" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  <svg x-show="cfg.llm[r.key].showKey" x-cloak viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                </button>
+              </div>
+            </label>
+          </div>
+          <div class="mt">
+            <label class="field" style="margin:0">
+              <span x-text="r.modelLabel"></span>
+              <input type="text" x-model="cfg.llm[r.key].model" placeholder="model-name" @change="saveRoleLLM(r.key)" />
+            </label>
+          </div>
+        </div>
+      </template>
+      <div class="btn-row">
+        <button class="btn" @click="testLLM()" :disabled="testing" x-text="testing?'测试中…':'测试连接'"></button>
+      </div>
+      <div class="muted mt" style="font-size:12px">配置修改后自动保存。</div>
+      <div class="muted mt" x-show="llmMsg" style="color:var(--special)" x-text="llmMsg"></div>
+    </div>
+
+    <!-- AI 提示词配置（可自定义，留空用默认） -->
+    <div class="card pad">
+      <h3 style="margin-top:0">AI 提示词配置</h3>
+      <p class="muted">自定义四个 AI 功能的提示词；留空则使用内置默认提示词，修改后自动保存。</p>
+      <template x-for="p in promptFields" :key="p.key">
+        <div style="margin-top:12px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <b style="font-size:13px" x-text="p.label"></b>
+            <span style="flex:1"></span>
+            <button class="btn sm" @click="resetPrompt(p.key)" data-tip="清空并恢复为默认提示词">恢复默认</button>
+          </div>
+          <textarea x-model="cfg.prompts[p.key]" rows="5" style="width:100%;margin-top:6px;font-size:12px;resize:vertical"
+                    placeholder="留空则使用默认提示词" @change="savePrompts()"></textarea>
+        </div>
+      </template>
+    </div>
+
+    <!-- 批量 AI 操作 -->
+    <div class="card pad">
+      <h3 style="margin-top:0">批量 AI 操作（注意：将消耗大量token）</h3>
+      <p class="muted">对「全部图片」或「指定目录」执行批量增强；开始前会确认涉及图片数，执行中可实时查看进度并终止。</p>
+      <div class="chips" style="margin-top:6px">
+        <label style="display:flex;align-items:center;gap:6px"><input type="radio" name="batchScope" x-model="batchScope" value="all" />全部图片</label>
+        <label style="display:flex;align-items:center;gap:6px"><input type="radio" name="batchScope" x-model="batchScope" value="folder" />按目录</label>
+        <select x-show="batchScope==='folder'" x-model="batchFolder" style="max-width:260px">
+          <option value="">选择目录…</option>
+          <template x-for="f in folderOptions()" :key="f.id">
+            <option :value="f.id" x-text="f.path + '（' + (f.count||0) + '）'"></option>
+          </template>
+        </select>
+      </div>
+      <div class="btn-row mt">
+        <button class="btn" @click="startBatch('reverse')">图片反推</button>
+        <button class="btn" @click="startBatch('tag')">标签解析</button>
+        <button class="btn" @click="startBatch('translate')">中英互译</button>
+        <button class="btn" @click="startBatch('score')">AI 评分</button>
+      </div>
+      <div class="card mt" style="background:var(--bg);padding:8px 10px">
+        <div class="muted" style="font-size:12px">
+          · 反推结果会单独标注为「<span style="color:#833ab4">反推提示词</span>」，不覆盖原生 workflow 提示词。<br/>
+          · 所有反推操作请求LLM前均会做一次质量60的JPG有损压缩（临时），显著降低图片大小，减少token消耗。<br/>
+          · 未配置模型时，AI 功能将置灰并给出提示。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批量确认弹窗：显示涉及图片数，二次确认 -->
+  <div class="modal-mask" x-show="batchConfirm" x-cloak @keydown.escape.window="batchConfirm=null">
+    <div class="modal" style="max-width:420px">
+      <div class="modal-head">
+        <h3>批量确认</h3>
+        <button class="modal-x" @click="batchConfirm=null">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin:0 0 6px" x-text="'将执行「' + batchLabel(batchConfirm && batchConfirm.kind) + '」'"></p>
+        <p style="margin:0 0 6px">共涉及 <b x-text="batchConfirm && batchConfirm.total"></b> 张图片，确认开始？</p>
+        <p class="muted" style="margin:0 0 18px;font-size:12px" x-show="batchConfirm && batchConfirm.excluded > 0">
+          已自动排除 <b x-text="batchConfirm.excluded"></b> 张已处理过的图片。
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="btn sm" @click="batchConfirm=null">取消</button>
+          <button class="btn sm primary" @click="confirmStartBatch()">开始</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批量进度弹窗：实时进度条 + 终止任务 -->
+  <div class="modal-mask" x-show="batchTask" x-cloak>
+    <div class="modal" style="max-width:460px">
+      <div class="modal-head">
+        <h3 x-text="'批量' + batchLabel(batchTask && batchTask.kind)"></h3>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin:0 0 4px" x-text="batchRunMsg()"></p>
+        <div class="batch-bar"><i :style="'width:'+batchPct()+'%'"></i></div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:6px">
+          <span x-text="(batchProgress.done||0) + ' / ' + (batchProgress.total||0) + ' 张'"></span>
+          <span x-text="batchPctText()"></span>
+        </div>
+        <div class="muted mt" x-show="batchProgress.failed && batchProgress.failed.length" style="font-size:12px;color:var(--danger)">
+          <span x-text="batchProgress.failed.length + ' 张失败'"></span>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">
+          <template x-if="batchProgress.running">
+            <button class="btn sm danger" @click="stopBatch()" :disabled="batchStopping">
+              <span x-text="batchStopping ? '正在终止…' : '终止任务'"></span>
+            </button>
+          </template>
+          <template x-if="!batchProgress.running">
+            <button class="btn sm primary" @click="closeBatch()">完成</button>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 版本号水印（右下角，低对比不干扰内容） -->
+  <div class="version-watermark" x-text="'画镜 Plus v' + version"></div>
+</div>
+
+<script>
+  var ROLES = [
+    { key: "text", label: "文本模型", modelLabel: "文本模型名", desc: "用于提示词翻译 / AI 文本评分", vendor: "deepseek" },
+    { key: "vision", label: "视觉模型", modelLabel: "视觉模型名", desc: "用于图片反推提示词（需支持视觉输入）", vendor: "qwen" },
+  ];
+  var VENDORS = {
+    deepseek: { baseUrl: "https://api.deepseek.com/v1", model: { text: "deepseek-v4-flash", vision: "deepseek-v4-flash-vision-exp", embed: "" } },
+    qwen:     { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: { text: "qwen3.8-max", vision: "qwen3.7-plus", embed: "text-embedding-v3" } },
+    glm:      { baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: { text: "glm-5.3", vision: "glm-5.3-flash", embed: "embedding-3" } },
+    openai:   { baseUrl: "https://api.openai.com/v1", model: { text: "gpt-5.6-sol", vision: "gpt-5.6-sol", embed: "text-embedding-3-small" } },
+  };
+
+  function blankRole(vendor) {
+    return { vendor: vendor, baseUrl: "", apiKey: "", model: "", showKey: false, vendors: {} };
+  }
+
+  window.Settings = {
+    roles: ROLES,
+    // 主题选项：swatch 为预览色块（浅色小卡），key 与后端 theme 取值一一对应
+    themes: [
+      { key: "light", label: "亮色", desc: "清爽的浅灰白底，适合明亮环境",
+        swatch: '<span class="tsw tsw-light">亮</span>' },
+      { key: "dark", label: "暗色", desc: "深蓝灰底，适合夜间/暗光环境",
+        swatch: '<span class="tsw tsw-dark">暗</span>' },
+      { key: "claude", label: "Claude", desc: "暖米白 + 陶土橙，仿 Claude.ai",
+        swatch: '<span class="tsw tsw-claude">C</span>' },
+      { key: "spacex", label: "SpaceX", desc: "纯黑 + 全大写等宽，暗黑航天",
+        swatch: '<span class="tsw tsw-spacex">S</span>' },
+      { key: "micro", label: "微交互", desc: "Micro-interactions · 亮薄荷画布、青绿色强调色与轻快按压反馈",
+        swatch: '<span class="tsw tsw-micro">M</span>' },
+      { key: "glass", label: "磨砂玻璃", desc: "极光靛蓝暗色 · 半透明磨砂面板与柔和蓝紫光晕",
+        swatch: '<span class="tsw tsw-glass">G</span>' },
+    ],
+    promptFields: [
+      { key: "reverse", label: "图片反推" },
+      { key: "tag", label: "标签解析" },
+      { key: "score", label: "AI 评分" },
+      { key: "translate", label: "中英互译" },
+    ],
+    promptDefaults: {},
+    cfg: {
+      scanRoots: [],
+      importDir: "",
+      compressMode: "new",
+      compressQuality: 80,
+      theme: App.currentTheme(),
+      prompts: { reverse: "", tag: "", score: "", translate: "" },
+      llm: {
+        text: blankRole("deepseek"), vision: blankRole("qwen"), embed: blankRole("qwen"),
+      },
+    },
+    scanned: [],
+    newRoot: "",
+    scanning: false, testing: false, progress: 0, doneMsg: "", llmMsg: "",
+    vendorOpen: null,
+    testState: {},
+    scope: ["all"],
+    batchScope: "all",
+    batchFolder: "",
+    batchConfirm: null,
+    batchTask: null,
+    batchProgress: { total: 0, done: 0, ok: 0, failed: [], running: false, cancelled: false },
+    batchStopping: false,
+    _batchTimer: null,
+    _lastVer: -1,
+    scanTaskId: null,
+    _scanTimer: null,
+    _scanStatus: null,
+    version: "",
+    importDirHint() {
+      if (this.cfg.importDir) return "已设置：导入 / 拖拽的图片将保存到「" + this.cfg.importDir + "」并自动入库。";
+      return "未设置 —— 拖拽导入将回退保存到应用数据目录下的自管导入区。";
+    },
+    // 已扫描文件夹：过滤掉 0 条图片的项
+    scannedFilters() { return (this.scanned || []).filter(function (f) { return (f.count || 0) > 0; }); },
+    // 切换文件夹隐藏：置灰即图库不展示其图片
+    toggleHide(f) {
+      var self = this;
+      Api.toggleHiddenFolder(f.id).then(function (r) {
+        f.hidden = r.hidden;
+        Api.listFolders().then(function (list) { self.scanned = list; });
+      }).catch(function (e) {
+        self.doneMsg = "隐藏失败：" + ((e && e.message) || e);
+      });
+    },
+
+    init() {
+      App.initNav("settings");
+      var self = this;
+      Api.getSettings().then(function (s) {
+        self.cfg.scanRoots = s.scanRoots || [];
+        self.cfg.importDir = s.importDir || "";
+        self.cfg.compressMode = s.compressMode || "new";
+        self.cfg.compressQuality = (s.compressQuality != null && s.compressQuality >= 1) ? s.compressQuality : 80;
+        // 从后端回读持久化主题并应用（跨浏览器/会话一致）
+        var serverTheme = s.theme || "light";
+        if (App.THEME_SEQ.indexOf(serverTheme) >= 0 && serverTheme !== App.currentTheme()) {
+          App.setTheme(serverTheme);
+        }
+        self.cfg.theme = App.currentTheme();
+        self.promptDefaults = s.prompt_defaults || {};
+        var p = s.prompts || {};
+        ["reverse", "tag", "score", "translate"].forEach(function (k) {
+          // 自定义为空时，展示默认提示词全文（可编辑）；保存时若未改动会归一化为空
+          self.cfg.prompts[k] = (p[k] || "") || (self.promptDefaults[k] || "");
+        });
+        var llm = s.llm || {};
+        ROLES.forEach(function (r) {
+          var rc = llm[r.key] || {};
+          self.cfg.llm[r.key] = {
+            vendor: rc.vendor || r.vendor,
+            baseUrl: rc.base_url || rc.baseUrl || "",
+            apiKey: rc.api_key || rc.apiKey || "",
+            model: rc.model || "",
+            showKey: false,
+            vendors: rc.vendors || {},
+          };
+          // 当前账号若已是某一厂商且该厂商已有存档，以存档恢复呈现（用存档覆盖默认）
+          self.applyVendorDefaults(r.key);
+        });
+      });
+      Api.listFolders().then(function (f) { self.scanned = f; });
+      Api.activeScan().then(function (task) {
+        if (task && task.task_id) { self.attachScan(task); return; }
+        var savedId = null;
+        try { savedId = localStorage.getItem("am-scan-task-id"); } catch (e) {}
+        if (savedId) Api.scanStatus(savedId).then(function (last) { self.applyScanStatus(last); }).catch(function () {});
+      }).catch(function () {});
+      // 版本号水印（右下角）：版本单一来源为后端 /api/health（app.version），离线回退本地常量
+      Api.getHealth().then(function (h) { self.version = (h && h.version) || "1.0.0"; });
+      // 点击任意下拉框外部时关闭厂商下拉（共享 vendorOpen 状态，不能逐项用 @click.outside）
+      window.addEventListener("click", function (e) {
+        if (!e.target || !e.target.closest || !e.target.closest(".dropdown")) self.vendorOpen = null;
+      });
+      // 轮询同步版本，本地增删后刷新已扫描文件夹
+      setInterval(function () { self.pollSync(); }, 3000);
+    },
+    pollSync() {
+      var self = this;
+      Api.getSyncVersion().then(function (v) {
+        if (v !== self._lastVer) { self._lastVer = v; Api.listFolders().then(function (f) { self.scanned = f; }); }
+      });
+    },
+
+    // ---- 添加 / 移除图片目录 ----
+    addRootManual() {
+      var v = (this.newRoot || "").trim();
+      if (!v) { this.doneMsg = "请输入目录路径"; return; }
+      var self = this;
+      this.doneMsg = "正在添加…";
+      Api.addRoot(v).then(function (r) {
+        self.cfg.scanRoots = r.roots || self.cfg.scanRoots;
+        self.newRoot = "";
+        self.doneMsg = "已添加，正在后台扫描，图库稍后自动刷新。";
+        if (r.scan && r.scan.task_id) self.attachScan(r.scan);
+        Api.listFolders().then(function (f) { self.scanned = f; });
+      }).catch(function (e) {
+        self.doneMsg = "添加失败：" + (e && e.message ? e.message : e);
+      });
+    },
+    removeRootPath(path) {
+      var self = this;
+      if (!window.confirm("确定移除该图片目录？图库中其图片将不再链接本地。")) return;
+      Api.removeRoot(path).then(function (r) {
+        self.cfg.scanRoots = r.roots || [];
+        self.doneMsg = "已移除，共解除 " + r.removed + " 条链接。";
+        Api.listFolders().then(function (f) { self.scanned = f; });
+      }).catch(function (e) {
+        self.doneMsg = "移除失败：" + (e && e.message ? e.message : e);
+      });
+    },
+
+    // 用目标厂商的默认值（无存档时）填充 baseUrl / model
+    applyVendorDefaults(role) {
+      var c = this.cfg.llm[role];
+      c.vendor = c.vendor || "custom";
+      if (c.baseUrl || c.apiKey || c.model) return;  // 已有当前配置则保留
+      var p = VENDORS[c.vendor];
+      if (!p) { c.baseUrl = ""; c.model = ""; return; }
+      c.baseUrl = p.baseUrl;
+      c.model = p.model[role] || "";
+      c.apiKey = "";
+    },
+    // 切换厂商：优先回读该厂商已存配置，无存档则用默认值，随后立即保存
+    onVendorChange(role) {
+      var c = this.cfg.llm[role];
+      var saved = c.vendors[c.vendor];
+      if (saved && (saved.base_url || saved.api_key || saved.model)) {
+        c.baseUrl = saved.base_url || "";
+        c.apiKey = saved.api_key || "";
+        c.model = saved.model || "";
+      } else {
+        c.apiKey = "";
+        c.baseUrl = "";
+        c.model = "";
+        this.applyVendorDefaults(role);
+      }
+      this.saveRoleLLM(role);
+    },
+    vendorLabel(role) {
+      return { deepseek: "DeepSeek", qwen: "通义千问 Qwen", glm: "智谱 GLM", openai: "OpenAI", custom: "自定义" }[this.cfg.llm[role].vendor] || this.cfg.llm[role].vendor;
+    },
+    pickVendor(role, vendor) {
+      this.vendorOpen = null;
+      if (this.cfg.llm[role].vendor === vendor) return;
+      this.cfg.llm[role].vendor = vendor;
+      this.onVendorChange(role);
+    },
+    // 保存单个角色的模型配置（含所属厂商归档）
+    saveRoleLLM(role) {
+      var c = this.cfg.llm[role];
+      var llm = { };
+      llm[role] = { vendor: c.vendor, base_url: c.baseUrl, api_key: c.apiKey, model: c.model };
+      // 本地厂商缓存同步更新，供切换回读
+      c.vendors[c.vendor] = { vendor: c.vendor, base_url: c.baseUrl, api_key: c.apiKey, model: c.model };
+      var self = this;
+      Api.updateSettings({ llm: llm }).then(function () {
+        self.llmMsg = "已自动保存：文本 / 视觉 配置。";
+      }).catch(function (e) {
+        self.llmMsg = "保存失败：" + ((e && e.message) || e);
+      });
+    },
+    _body() {
+      // 组装全部角色的 llm 配置（仅用于批量扫描 / 连通性测试）
+      var llm = {};
+      var self = this;
+      ROLES.forEach(function (r) {
+        var c = self.cfg.llm[r.key];
+        llm[r.key] = { vendor: c.vendor, base_url: c.baseUrl, api_key: c.apiKey, model: c.model };
+      });
+      return { scanRoots: this.cfg.scanRoots, llm: llm };
+    },
+    scan() {
+      var self = this;
+      if (!this.cfg.scanRoots.length) { this.doneMsg = "请先添加图片目录"; return; }
+      this.scanning = true; this.progress = 0; this.doneMsg = "";
+      this.scanTaskId = null; this._scanStatus = null;
+      Api.updateSettings({ scanRoots: this.cfg.scanRoots }).then(function () {
+        return Api.startScan();
+      }).then(function (task) {
+        self.attachScan(task);
+      }).catch(function (e) {
+        self.scanning = false;
+        self.doneMsg = "扫描失败：" + (e && e.message ? e.message : e);
+      });
+    },
+    attachScan(task) {
+      if (!task || !task.task_id) return;
+      this.scanTaskId = task.task_id;
+      try { localStorage.setItem("am-scan-task-id", String(task.task_id)); } catch (e) {}
+      this.applyScanStatus(task);
+      if (task.status === "completed" || task.status === "failed") return;
+      if (this._scanTimer) clearInterval(this._scanTimer);
+      var self = this;
+      this._scanTimer = setInterval(function () { self.pollScan(); }, 700);
+      this.pollScan();
+    },
+    applyScanStatus(task) {
+      this._scanStatus = task;
+      this.scanTaskId = task.task_id;
+      var total = (task.files_total || 0) | 0;
+      var done = (task.files_done || 0) | 0;
+      var terminal = task.status === "completed" || task.status === "failed";
+      this.scanning = !terminal;
+      this.progress = terminal ? (task.status === "completed" ? 100 : this.progress) :
+        (total ? Math.min(99, Math.floor(done / total * 100)) : 0);
+      if (!terminal) return;
+      if (this._scanTimer) { clearInterval(this._scanTimer); this._scanTimer = null; }
+      var s = task.stats || {};
+      var msg = task.status === "failed" ? "扫描失败。" :
+        "扫描完成：新增 " + s.new + "，更新 " + s.updated + "，跳过 " + s.skipped +
+        "，移除 " + s.removed + "（解析 " + s.parsed + "）。";
+      if (task.errors && task.errors.length) msg += " 错误 " + task.errors.length + " 条：" + task.errors.slice(0, 3).join("；");
+      this.doneMsg = msg;
+      var self = this;
+      Api.listFolders().then(function (f) { self.scanned = f; });
+    },
+    pollScan() {
+      var self = this;
+      if (!this.scanTaskId) return;
+      Api.scanStatus(this.scanTaskId).then(function (task) { self.applyScanStatus(task); }).catch(function (e) {
+        if (self._scanTimer) { clearInterval(self._scanTimer); self._scanTimer = null; }
+        self.scanning = false;
+        self.doneMsg = "无法读取扫描进度：" + ((e && e.message) || e) + "。如服务刚重启，请重新发起扫描。";
+      });
+    },
+    scanProgressText() {
+      var task = this._scanStatus;
+      if (!task || task.phase === "counting") return "正在统计图片…";
+      return "已处理 " + (task.files_done || 0) + " / " + (task.files_total || 0) +
+        " 张 · 目录 " + (task.roots_done || 0) + " / " + (task.roots_total || 0) +
+        (task.current_file ? " · " + task.current_file.split(/[\\/]/).pop() : "");
+    },
+    testLLM() {
+      var self = this;
+      if (this.testing) return;
+      this.testing = true;
+      this.llmMsg = "";
+      this.testState = {};  // 清空上次结果
+      var body = this._body();
+      body.test = true;
+      // 兜底超时：避免某厂商接口卡住导致一直显示「测试中」
+      var req = Api.updateSettings(body);
+      var timer = setTimeout(function () {
+        ROLES.forEach(function (r) {
+          self.testState[r.key] = { ok: false, msg: "测试超时（请检查网络与配置）" };
+        });
+        self.testing = false;
+      }, 90000);
+      req.then(function (r) {
+        clearTimeout(timer);
+        var res = (r.test && r.test.results) || {};
+        ROLES.forEach(function (role) {
+          var v = res[role.key] || {};
+          self.testState[role.key] = { ok: !!v.ok, msg: v.message || "无返回结果" };
+        });
+        self.testing = false;
+      }).catch(function (e) {
+        clearTimeout(timer);
+        self.llmMsg = "测试失败：" + ((e && e.message) || e);
+        self.testing = false;
+      });
+    },
+    folderOptions() { return (this.scanned || []).filter(function (f) { return (f.count || 0) > 0 && !f.hidden; }); },
+    batchLabel(kind) {
+      return { reverse: "图片反推", tag: "标签解析", translate: "中英互译", score: "AI 评分" }[kind] || kind;
+    },
+    // 点按钮 → 先统计图片数，弹二次确认
+    startBatch(kind) {
+      var self = this;
+      if (this.batchConfirm || this.batchTask) return;
+      var folderId = this.batchScope === "folder" ? (this.batchFolder || "") : null;
+      if (this.batchScope === "folder" && !folderId) { App.toast("请先选择目录"); return; }
+      Api.countImage(folderId, kind).then(function (d) {
+        self.batchConfirm = { kind: kind, folderId: folderId, total: (d && d.total) | 0, excluded: (d && d.excluded) | 0 };
+      }).catch(function (e) {
+        App.toast("统计失败：" + ((e && e.message) || e));
+      });
+    },
+    confirmStartBatch() {
+      var self = this;
+      var c = this.batchConfirm;
+      if (!c) return;
+      this.batchConfirm = null;
+      this.batchTask = { kind: c.kind, taskId: null };
+      this.batchProgress = { total: c.total, done: 0, ok: 0, failed: [], running: true, cancelled: false };
+      this.batchStopping = false;
+      Api.batchAI(c.kind, c.folderId ? "folder" : "all", c.folderId).then(function (d) {
+        self.batchTask = { kind: c.kind, taskId: d.task_id };
+        self.batchProgress.total = (d && d.total) | 0;
+        self.startPoll();
+      }).catch(function (e) {
+        self.closeBatch();
+        App.toast("启动失败：" + ((e && e.message) || e));
+      });
+    },
+    startPoll() {
+      this.stopPoll();
+      var self = this;
+      this._batchTimer = setInterval(function () { self.pollBatch(); }, 600);
+    },
+    stopPoll() { if (this._batchTimer) { clearInterval(this._batchTimer); this._batchTimer = null; } },
+    pollBatch() {
+      var self = this;
+      var tid = this.batchTask && this.batchTask.taskId;
+      if (!tid) return;
+      Api.batchStatus(tid).then(function (d) {
+        self.batchProgress = {
+          total: d.total, done: d.done, ok: d.ok,
+          failed: (d.failed || []).slice(0, 50),
+          running: d.running, cancelled: d.cancelled,
+        };
+        if (!d.running) self.stopPoll();
+      }).catch(function () { /* 下次轮询重试 */ });
+    },
+    stopBatch() {
+      var self = this;
+      var tid = this.batchTask && this.batchTask.taskId;
+      if (!tid || this.batchStopping) return;
+      this.batchStopping = true;
+      Api.batchStop(tid).then(function () { self.batchStopping = false; }).catch(function () { self.batchStopping = false; });
+    },
+    closeBatch() {
+      this.stopPoll();
+      this.batchTask = null;
+      this.batchProgress = { total: 0, done: 0, ok: 0, failed: [], running: false, cancelled: false };
+    },
+    batchPct() {
+      var t = (this.batchProgress && this.batchProgress.total) | 0;
+      var d = (this.batchProgress && this.batchProgress.done) | 0;
+      return t ? Math.min(100, Math.round(d / t * 100)) : 0;
+    },
+    batchPctText() { return this.batchPct() + "%"; },
+    batchRunMsg() {
+      if (this.batchProgress.cancelled) return "任务已终止。";
+      return this.batchProgress.running ? "正在处理，可随时终止任务…" : "已完成。";
+    },
+
+    // ---- 导入保存目录（绝对路径，在后端保存并入库） ----
+    saveImportDir() {
+      var self = this;
+      var v = (this.cfg.importDir || "").trim();
+      Api.updateSettings({ importDir: v }).catch(function (e) {
+        self.doneMsg = "保存失败：" + ((e && e.message) || e);
+      });
+    },
+
+    // ---- 主题切换（即时应用 + 持久化到后端与本地） ----
+    pickTheme(key) {
+      var self = this;
+      self.cfg.theme = key;
+      App.setTheme(key);  // 立即应用，写入 localStorage
+      Api.updateSettings({ theme: key }).catch(function (e) {
+        self.doneMsg = "主题保存失败：" + ((e && e.message) || e);
+      });
+    },
+
+    // ---- JPG 压缩设置 ----
+    saveCompress() {
+      var self = this;
+      Api.updateSettings({
+        compressMode: this.cfg.compressMode,
+        compressQuality: this.cfg.compressQuality,
+      }).catch(function (e) {
+        self.doneMsg = "压缩设置保存失败：" + ((e && e.message) || e);
+      });
+    },
+
+    // ---- AI 提示词配置 ----
+    savePrompts() {
+      var self = this;
+      var payload = {};
+      ["reverse", "tag", "score", "translate"].forEach(function (k) {
+        // 内容与默认提示词一致时存空（= 使用内置默认），保持「留空=默认」语义
+        payload[k] = (self.cfg.prompts[k] === (self.promptDefaults[k] || "")) ? "" : self.cfg.prompts[k];
+      });
+      Api.updateSettings({ prompts: payload }).catch(function (e) {
+        self.doneMsg = "提示词保存失败：" + ((e && e.message) || e);
+      });
+    },
+    resetPrompt(key) {
+      this.cfg.prompts[key] = (this.promptDefaults[key] || "");
+      this.savePrompts();
+    },
+  };
+
+  // 顶层悬浮气泡：data-tip 元素悬停后把气泡挂在 body 顶层显示（避免被裁剪）
+  // 延迟默认 600ms，可用 data-tip-delay 属性按元素指定（毫秒）
+  (function () {
+    var state = { cur: null, bubble: null, timer: null };
+    function hide() {
+      clearTimeout(state.timer);
+      if (state.bubble && state.bubble.parentNode) state.bubble.parentNode.removeChild(state.bubble);
+      state.bubble = null; state.cur = null;
+    }
+    document.addEventListener("mouseover", function (ev) {
+      var el = ev.target && ev.target.closest ? ev.target.closest("[data-tip]") : null;
+      if (!el || el === state.cur) return;
+      hide();
+      state.cur = el;
+      var tip = el.getAttribute("data-tip") || "";
+      if (!tip) return;
+      var b = document.createElement("div");
+      b.className = "am-tip-bubble";
+      b.textContent = tip;
+      document.body.appendChild(b);
+      var r = el.getBoundingClientRect();
+      b.style.left = (r.left + r.width / 2) + "px";
+      b.style.top = (r.bottom + 8) + "px";
+      b.style.transform = "translateX(-50%)";
+      state.bubble = b;
+      var delay = parseInt(el.getAttribute("data-tip-delay") || "600", 10) || 600;
+      state.timer = setTimeout(function () { b.classList.add("show"); }, delay);
+    }, true);
+    document.addEventListener("mouseout", function (ev) {
+      var el = state.cur;
+      if (!el) return;
+      if (ev.relatedTarget && el.contains(ev.relatedTarget)) return; // 仍在元素内
+      hide();
+    }, true);
+  })();
+</script>
+</body>
+</html>

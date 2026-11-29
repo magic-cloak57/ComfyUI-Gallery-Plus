@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>工作流预览 · 画镜 Plus</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="themes.css">
+  <style>
+    body { margin: 0; }
+    main { display: flex; flex-direction: column; height: 100dvh; }
+    header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+    h1 { font-size: 1rem; min-width: 0; overflow-wrap: anywhere; margin: 0 auto 0 0; }
+    canvas { display: block; flex: 1; width: 100%; min-height: 0; touch-action: none; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    #status { align-self: center; margin-block: auto; padding: 0 16px; }
+    [hidden] { display: none !important; }
+  </style>
+  <script src="app.js" defer></script>
+  <script src="workflow.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="filename">工作流预览</h1>
+    <button id="zoom-out" class="btn sm" type="button" aria-label="缩小" disabled>−</button>
+    <button id="zoom-in" class="btn sm" type="button" aria-label="放大" disabled>＋</button>
+    <button id="fit" class="btn sm" type="button" disabled>适应画布</button>
+    <button id="download" class="btn sm" type="button" disabled>导出工作流</button>
+  </header>
+  <p id="status" role="status">正在读取工作流…</p>
+  <canvas id="graph" aria-label="工作流节点和连线" hidden></canvas>
+</main>
+</body>
+</html>
