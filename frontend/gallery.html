@@ -78,18 +78,11 @@
         <button class="icon-btn" data-tip="缩小（增加列数）" :disabled="cols[mode]>=10" @click="zoomOut()">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/><path d="M8 11h6"/></svg>
         </button>
-        <button class="icon-btn" data-tip="批量压缩选中图片" x-show="mode!=='aggregate'" x-cloak
-                :class="{active: selCount()>0}" :disabled="selCount()===0" @click="batchCompress()">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 3v4h4"/></svg>
-        </button>
-        <!-- 批量删除（平铺/沉浸）：空白处拖动框选多图后可用 -->
-        <button class="icon-btn danger batch-del-btn" data-tip="删除选中图片" x-show="mode!=='aggregate'" x-cloak
-                :class="{active: selCount()>0}" :disabled="selCount()===0" @click="reqBatchDelete()">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
-          <span class="sel-badge" x-show="selCount()>0" x-text="selCount()"></span>
-        </button>
         <span class="hd-badge" x-show="hiRes" data-tip="当前原图预览">HD</span>
       </div>
+      <button class="btn sm" type="button" x-show="mode!=='aggregate'" x-cloak
+              :aria-pressed="batchMode" :disabled="batchBusy" @click="toggleBatchMode()"
+              x-text="batchMode ? '退出多选' : '批量操作'"></button>
       <!-- 扫描新图后提示手动刷新，外观与缩放图标一致 -->
       <button class="icon-btn refresh-inline" type="button" aria-label="发现新图片，点击刷新图库"
               data-tip="发现新图片，点击刷新" x-show="hasUpdate" x-cloak @click="manualRefresh()">
@@ -104,6 +97,16 @@
                @keyup.debounce.300ms="search()" />
       </div>
       <span class="muted summary" x-text="summary"></span>
+    </div>
+
+    <div class="batch-toolbar" x-show="mode!=='aggregate' && (batchMode || selCount() || batchBusy || batchMessage)" x-cloak>
+      <span class="batch-count" x-text="'已选 ' + selCount() + ' 张'"></span>
+      <button class="btn sm" type="button" :disabled="batchBusy || loading || !images.length" @click="selectLoaded()">全选已加载</button>
+      <button class="btn sm" type="button" :disabled="batchBusy || !selCount()" @click="clearSel()">清空选择</button>
+      <button class="btn sm" type="button" :disabled="batchBusy || !selCount()" @click="openBatchCopy()">复制到文件夹</button>
+      <button class="btn sm" type="button" :disabled="batchBusy || !selCount()" @click="batchCompress()">压缩</button>
+      <button class="btn sm danger" type="button" :disabled="batchBusy || !selCount()" @click="reqBatchDelete()">删除</button>
+      <span class="batch-status muted" role="status" x-show="batchMessage" x-text="batchMessage"></span>
     </div>
 
     <!-- 标签筛选 -->
@@ -128,14 +131,19 @@
     <!-- 平铺：图片 + 提示词 -->
     <div class="masonry" x-show="mode==='flat' && images.length">
       <template x-for="im in images" :key="im.id">
-        <div class="card img-card" :class="{'selected': isSel(im)}" :data-id="im.id">
-          <div class="thumb-wrap" @click="open(im.id)">
-            <img :src="im.thumb" :alt="im.name" loading="lazy" draggable="true"
+        <div class="card img-card" :class="{'selected': isSel(im)}" :data-id="im._mock ? null : im.id">
+          <div class="thumb-wrap" @click="openOrSelect(im, $event)">
+            <img :src="im.thumb" :alt="im.name" loading="lazy" :draggable="!batchMode"
                  @dragstart="dragOut($event, im)"
                  :data-orig="'api/images/'+im.id+'/file'" :data-thumb="im.thumb"
                  :style="'aspect-ratio:'+(im.width||1)+' / '+(im.height||1)" />
           </div>
           <div class="info">
+            <label class="batch-choice" x-show="batchMode" x-cloak>
+              <input type="checkbox" :checked="isSel(im)" :disabled="batchBusy || loading || im._mock"
+                     :aria-label="'选择 ' + im.name" @change="toggleSel(im)" />
+              <span>选择</span>
+            </label>
             <!-- 1) 尺寸 / 大小 + 复制/下载/删除 一行 -->
             <div class="meta-row">
               <span class="muted" style="font-size:11px" x-text="im.width+'×'+im.height + ' · ' + fmtSize(im.fileSize)"></span>
@@ -230,10 +238,15 @@
     <!-- 沉浸：纯图片，保留原始宽高比 -->
     <div class="masonry immersive" x-show="mode==='immersive' && images.length">
       <template x-for="im in images" :key="im.id">
-        <div class="card img-card immersive-cell" :class="{'selected': isSel(im)}" :data-id="im.id" @click="open(im.id)" data-tip="点击查看详情">
-          <div class="thumb-wrap"><img :src="im.thumb" :alt="im.name" loading="lazy"
+        <div class="card img-card immersive-cell" :class="{'selected': isSel(im)}" :data-id="im._mock ? null : im.id">
+          <div class="thumb-wrap" @click="openOrSelect(im, $event)"><img :src="im.thumb" :alt="im.name" loading="lazy" :draggable="!batchMode"
                :data-orig="'api/images/'+im.id+'/file'" :data-thumb="im.thumb"
                :style="'aspect-ratio:'+(im.width||1)+' / '+(im.height||1)" /></div>
+          <label class="batch-choice" x-show="batchMode" x-cloak>
+            <input type="checkbox" :checked="isSel(im)" :disabled="batchBusy || loading || im._mock"
+                   :aria-label="'选择 ' + im.name" @change="toggleSel(im)" />
+            <span>选择</span>
+          </label>
         </div>
       </template>
     </div>
@@ -286,8 +299,29 @@
     </div>
   </div>
 
+  <div class="modal-mask" x-show="batchCopyIds.length" x-cloak @keydown.escape.window="closeBatchCopy()">
+    <form class="modal batch-copy-dialog" @submit.prevent="confirmBatchCopy()" role="dialog" aria-labelledby="batch-copy-title">
+      <div class="modal-head">
+        <h3 id="batch-copy-title">复制图片到文件夹</h3>
+        <button type="button" class="modal-x" :disabled="batchBusy" @click="closeBatchCopy()" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" x-text="'将复制 ' + batchCopyIds.length + ' 张原图。同名文件会自动编号。'"></p>
+        <label for="batch-copy-folder">目标文件夹的绝对路径</label>
+        <input id="batch-copy-folder" x-ref="batchCopyFolder" type="text" x-model="batchCopyPath"
+               :disabled="batchBusy" required spellcheck="false" autocomplete="off" />
+        <p class="batch-status" role="status" x-show="batchCopyError" x-text="batchCopyError"></p>
+        <div class="btn-row">
+          <button type="button" class="btn sm" :disabled="batchBusy" @click="closeBatchCopy()">取消</button>
+          <button type="submit" class="btn sm primary" :disabled="batchBusy || !batchCopyPath.trim()"
+                  x-text="batchBusy ? '复制中…' : '复制'"></button>
+        </div>
+      </div>
+    </form>
+  </div>
+
   <!-- 删除二次确认弹窗（单图 / 批量共用） -->
-  <div class="modal-mask" x-show="delTarget || batchDelCount" x-cloak @keydown.escape.window="closeDel()">
+  <div class="modal-mask" x-show="delTarget || batchDeleteIds.length" x-cloak @keydown.escape.window="closeDel()">
     <div class="modal" style="max-width:400px">
       <div class="modal-head">
         <h3>删除确认</h3>
@@ -295,16 +329,16 @@
       </div>
       <div class="modal-body">
         <p style="margin:0 0 16px;color:var(--text-2)">
-          <template x-if="batchDelCount">
-            <span>确定要删除选中的 <b x-text="batchDelCount"></b> 张图片吗？原文件将移入系统废纸篓，可从废纸篓中恢复。</span>
+          <template x-if="batchDeleteIds.length">
+            <span>确定要删除选中的 <b x-text="batchDeleteIds.length"></b> 张图片吗？原文件将移入系统废纸篓，可从废纸篓中恢复。</span>
           </template>
-          <template x-if="!batchDelCount">
+          <template x-if="!batchDeleteIds.length">
             <span>确定要删除图片 <b x-text="delTarget && delTarget.name"></b> 吗？原文件将移入系统废纸篓，可从废纸篓中恢复。</span>
           </template>
         </p>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button class="btn sm" @click="closeDel()">取消</button>
-          <button class="btn sm danger" @click="confirmDelete()">删除</button>
+          <button class="btn sm danger" :disabled="batchBusy" @click="confirmDelete()">删除</button>
         </div>
       </div>
     </div>
@@ -349,7 +383,8 @@
     importOpen: false,
     selectedTag: null, sort: "time", loading: true, summary: "",
     delTarget: null, _ver: -1, _importPending: false, _restoreScroll: 0, _resumePages: 0, _reqSeq: 0, _io: null, _gio: null, _waveIn: false,
-    selIds: [], batchDelCount: 0,
+    selIds: [], batchMode: false, batchBusy: false, batchMessage: "",
+    batchDeleteIds: [], batchCopyIds: [], batchCopyPath: "", batchCopyError: "",
     limit: 60, total: 0, hasMore: false, loadingMore: false,
     groupTotal: 0, groupHasMore: false, groupLoading: false, _gSeq: 0,
     hasUpdate: false, _syncPendingRequest: false,
@@ -532,9 +567,9 @@
         }
         var scroll = document.scrollingElement;
         var loading = self.mode === "aggregate" ? self.groupLoading : (self.loading || self.loadingMore);
-        if (self._importPending || (self.hasUpdate && !loading && !self._restoreScroll
-            && !self.selCount() && !self.delTarget
-            && (!scroll || scroll.scrollTop < 24))) {
+        if (!self.batchBusy && (self._importPending || (self.hasUpdate && !loading && !self._restoreScroll
+            && !self.selCount() && !self.delTarget && !self.batchCopyIds.length
+            && (!scroll || scroll.scrollTop < 24)))) {
           self.manualRefresh();
         }
       }).catch(function () {}).finally(function () { self._syncPendingRequest = false; });
@@ -725,7 +760,7 @@
     },
     _doSwitch(m) {
       this.mode = m;
-      this.clearSel(); // 切换模式：清空多选
+      if (m === "aggregate") this.toggleBatchMode(false);
       var self = this;
       if (m === "aggregate") {
         // 目录变化后 groups 仍属旧目录：需重新加载，保证目录筛选在三模式同步生效
@@ -752,12 +787,13 @@
     },
     loadImages() {
       this.loading = true;
+      this.loadingMore = false;
+      this.clearSel();
       var self = this, seq = ++this._reqSeq;
       Api.listImages({ folderId: this.currentFolder || null, tag: this.selectedTag, q: this.q,
                        sort: this.sort, limit: this.limit, offset: 0 })
         .then(function (page) {
           if (seq !== self._reqSeq) return; // 过期响应丢弃
-          self.clearSel(); // 首屏新列表：清空多选
           self._initCards(page.items);
           self.images = page.items;
           self.total = page.total;
@@ -797,14 +833,14 @@
     },
     loadMore() {
       if (this.mode === "aggregate") return;
-      if (this.loading || this.loadingMore || !this.hasMore) return;
+      if (this.loading || this.loadingMore || this.batchBusy || !this.hasMore) return;
       var self = this, seq = this._reqSeq;
       this.loadingMore = true;
       Api.listImages({ folderId: this.currentFolder || null, tag: this.selectedTag, q: this.q,
                        sort: this.sort, limit: this.limit, offset: this.images.length })
         .then(function (page) {
-          self.loadingMore = false;
           if (seq !== self._reqSeq) return; // 过期响应丢弃
+          self.loadingMore = false;
           self._initCards(page.items);
           self.images = self.images.concat(page.items);
           self.total = page.total;
@@ -816,7 +852,7 @@
             if (self.hiRes) self._observeHiRes(); // 新增卡片后重新观察原图替换
           });
         })
-        .catch(function () { self.loadingMore = false; });
+        .catch(function () { if (seq === self._reqSeq) self.loadingMore = false; });
     },
     // 无限滚动下的滚动恢复：循环补页直到页面高度够到目标位置（上限 50 页）
     _resumeScroll() {
@@ -960,28 +996,46 @@
     copyImage(im) {
       App.copyImage("api/images/" + im.id + "/file", im.name);
     },
-    reqDelete(im) { this.delTarget = im; },
-    // ===== 多选（空白处拖动框选，平铺/沉浸） =====
-    isSel(im) { return im && this.selIds.indexOf(im.id) >= 0; },
+    reqDelete(im) { if (!this.batchBusy) this.delTarget = im; },
+    isSel(im) { return this.selIds.includes(im.id); },
     selCount() { return this.selIds.length; },
-    toggleSel(im) {
-      var i = this.selIds.indexOf(im.id);
-      if (i >= 0) this.selIds.splice(i, 1); else this.selIds.push(im.id);
-      this.selIds = this.selIds.slice();
+    toggleBatchMode(enabled = !this.batchMode) {
+      this.batchMode = enabled;
+      this.batchMessage = "";
+      if (!enabled) this.clearSel();
     },
-    clearSel() { if (this.selIds.length) this.selIds = []; },
+    openOrSelect(im, event) {
+      if (this.batchMode || event.ctrlKey || event.metaKey) {
+        this.toggleSel(im);
+        return;
+      }
+      this.open(im.id);
+    },
+    toggleSel(im) {
+      if (this.batchBusy || this.loading || im._mock) return;
+      this.batchMode = true;
+      this.selIds = this.isSel(im) ? this.selIds.filter(id => id !== im.id) : [...this.selIds, im.id];
+    },
+    selectLoaded() {
+      if (!this.loading && !this.batchBusy) {
+        this.selIds = [...new Set(this.images.filter(im => !im._mock).map(im => im.id))];
+      }
+    },
+    clearSel() { this.selIds = []; },
     // 绑定「空白处按下拖动」框选：mousedown 起点在空白（非卡片/控件）即开始，拖动中按相交实时高亮。
     // 监听整个 document：.page 是 max-width 居中的内容区，窗口更宽时左右大片空白在 .page 之外，
     // 从这些空白侧按下也应能触发框选。
     _bindSelect() {
       var self = this;
-      var startX = 0, startY = 0, active = false, moved = false, box = null;
+      var startX = 0, startY = 0, active = false, moved = false, box = null, grid = null;
       // 从这些元素上按下不进入框选（卡片点击仍走详情，控件点击仍走各自逻辑，弹窗/工具栏不干扰）
       var EXCLUDE = ".img-card, button, a, input, textarea, select, .chip, .dropdown, .seg, .searchbox, .sticky-head, .modal-mask, .am-tip-bubble, .am-toast, .empty";
       document.addEventListener("mousedown", function (ev) {
-        if (ev.button !== 0 || self.mode === "aggregate") return;
+        if (ev.button !== 0 || self.mode === "aggregate" || self.loading || self.batchBusy) return;
         var t = ev.target;
         if (t && t.closest && t.closest(EXCLUDE)) return;
+        grid = self._containerEl(self.mode);
+        if (!grid) return;
         active = true; moved = false;
         startX = ev.clientX; startY = ev.clientY;
         box = document.createElement("div");
@@ -997,7 +1051,7 @@
         self._updateBox(startX, startY, ev.clientX, ev.clientY);
         // 高频：直接操作 DOM class 做高亮，mouseup 时统一写回 state
         var r = self._boxRect(startX, startY, ev.clientX, ev.clientY);
-        document.querySelectorAll(".masonry .img-card").forEach(function (card) {
+        grid.querySelectorAll(".img-card[data-id]").forEach(function (card) {
           var cr = card.getBoundingClientRect();
           card.classList.toggle("selected",
             r.left < cr.right && r.right > cr.left && r.top < cr.bottom && r.bottom > cr.top);
@@ -1013,7 +1067,7 @@
         // 收集相交卡片 id 写回 state（触发 Alpine 同步高亮与计数）
         var sel = [];
         var rect = self._lastSelRect;
-        document.querySelectorAll(".masonry .img-card").forEach(function (card) {
+        grid.querySelectorAll(".img-card[data-id]").forEach(function (card) {
           var cr = card.getBoundingClientRect();
           if (rect && rect.left < cr.right && rect.right > cr.left && rect.top < cr.bottom && rect.bottom > cr.top) {
             var id = card.getAttribute("data-id");
@@ -1021,6 +1075,7 @@
           }
         });
         self.selIds = sel;
+        if (sel.length) self.batchMode = true;
       });
     },
     // 记录最近一次框选矩形（供 mouseup 收集相交卡片复用）
@@ -1041,33 +1096,70 @@
         width: Math.abs(x2 - x1), height: Math.abs(y2 - y1),
       };
     },
+    batchResult(label, count, failures, extra = "") {
+      var message = label + " " + count + " 张" + extra;
+      if (failures.length) {
+        var first = failures[0];
+        message += "，未完成 " + failures.length + " 张 · " + (first.name ? first.name + " · " : "") + first.error;
+      }
+      this.batchMessage = message;
+      App.toast(message);
+    },
+    openBatchCopy() {
+      if (this.batchBusy || !this.selCount()) return;
+      this.batchCopyError = "";
+      this.batchCopyIds = this.selIds.slice();
+      this.$nextTick(() => this.$refs.batchCopyFolder.focus());
+    },
+    closeBatchCopy() {
+      if (!this.batchBusy) this.batchCopyIds = [];
+    },
+    async confirmBatchCopy() {
+      var path = this.batchCopyPath.trim();
+      if (this.batchBusy || !this.batchCopyIds.length || !path) return;
+      this.batchBusy = true;
+      this.batchCopyError = "";
+      try {
+        var result = await Api.copyImages(this.batchCopyIds, path);
+        this.batchCopyIds = [];
+        if (result.failed.length) {
+          var copiedIds = new Set(result.copied.map(item => item.id));
+          this.selIds = this.selIds.filter(id => !copiedIds.has(id));
+        }
+        this.batchResult("已复制", result.copied.length, result.failed);
+      } catch (error) {
+        this.batchCopyError = error.message || "复制失败";
+      } finally {
+        this.finishBatch();
+      }
+    },
     reqBatchDelete() {
-      if (this.mode === "aggregate" || !this.selIds.length) return;
-      this.batchDelCount = this.selIds.length;
+      if (!this.batchBusy && this.mode !== "aggregate" && this.selCount()) {
+        this.batchDeleteIds = this.selIds.slice();
+      }
     },
-    batchCompress() {
-      var ids = this.selIds.slice();
-      if (!ids.length) return;
-      var self = this;
-      App.toast("正在压缩 " + ids.length + " 张…");
-      Api.batchCompress(ids).then(function (r) {
-        var saved = (r && r.saved_count) || 0;
-        var total = (r && r.total) || ids.length;
-        // 汇总各成功条目的节省大小（original - compressed）
-        var savedBytes = 0;
-        (r && r.results || []).forEach(function (it) {
-          if (it && it.saved && it.original >= 0 && it.compressed >= 0) savedBytes += (it.original - it.compressed);
-        });
-        self.clearSel();
-        App.toast("压缩完成：成功 " + saved + " / " + total + " · 总节省 " + App.fmtSize(savedBytes));
-        // 存新图（compress_mode=new）会有新文件入库，存新图时刷新图库可见
-        if (saved && self.mode !== "aggregate") self.manualRefresh();
-      }).catch(function (e) {
-        self.clearSel();
-        App.toast("压缩失败：" + ((e && e.message) || e));
-      });
+    async batchCompress() {
+      if (this.batchBusy || !this.selCount()) return;
+      this.batchBusy = true;
+      this.batchMessage = "正在压缩 " + this.selCount() + " 张…";
+      try {
+        var result = await Api.batchCompress(this.selIds.slice());
+        var saved = result.results.filter(item => item.saved);
+        var failures = result.results.filter(item => !item.saved).map(item => ({ error: item.reason }));
+        var bytes = saved.reduce((total, item) => total + Math.max(0, item.original - item.compressed), 0);
+        this.batchResult("已压缩", saved.length, failures, " · 节省 " + App.fmtSize(bytes));
+        if (saved.length) this.manualRefresh();
+      } catch (error) {
+        this.batchMessage = error.message || "压缩失败";
+      } finally {
+        this.finishBatch();
+      }
     },
-    closeDel() { this.delTarget = null; this.batchDelCount = 0; },
+    finishBatch() {
+      this.batchBusy = false;
+      this._afterRender(() => this._rearm("list"));
+    },
+    closeDel() { this.delTarget = null; this.batchDeleteIds = []; },
     retryImport() {
       var files = this.permFiles;
       var self = this;
@@ -1083,21 +1175,28 @@
     },
     confirmDelete() {
       var self = this;
-      // 批量删除：一次移入废纸篓 + 软删，更新列表与总数
-      if (this.batchDelCount) {
-        var ids = this.selIds.slice();
-        var n = ids.length;
-        this.batchDelCount = 0;
-        Api.deleteImages(ids).then(function () {
-          self.images = self.images.filter(function (x) { return ids.indexOf(x.id) < 0; });
-          self.selIds = [];
-          self.total = Math.max(0, (self.total || 0) - n);
-          self.summary = "已显示 " + self.images.length + " / 共 " + self.total + " 张";
-          App.toast("已删除 " + n + " 张图片");
-        }).catch(function (e) {
-          alert((e && e.message) || "删除失败");
-        });
-        return;
+      if (this.batchBusy) return;
+      if (this.batchDeleteIds.length) {
+        var ids = this.batchDeleteIds;
+        this.batchDeleteIds = [];
+        this.batchBusy = true;
+        this.batchMessage = "正在删除 " + ids.length + " 张…";
+        if (this.loadingMore) {
+          this._reqSeq++;
+          this.loadingMore = false;
+        }
+        return Api.deleteImages(ids).then(function (result) {
+          var removed = new Set(result.deletedIds.concat(result.missingIds));
+          var remaining = self.images.filter(im => !removed.has(im.id));
+          self.total = Math.max(0, self.total - (self.images.length - remaining.length));
+          self.images = remaining;
+          self.hasMore = remaining.length < self.total;
+          self.selIds = self.selIds.filter(id => !removed.has(id));
+          self.summary = "已显示 " + remaining.length + " / 共 " + self.total + " 张";
+          self.batchResult("已删除", result.moved, result.failed);
+        }).catch(function (error) {
+          self.batchMessage = error.message || "删除失败";
+        }).finally(function () { self.finishBatch(); });
       }
       // 单图删除
       var im = this.delTarget;

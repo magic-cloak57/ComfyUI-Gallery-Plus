@@ -60,7 +60,7 @@
       qs.push("offset=" + (opts.offset || 0));
       return req("api/images?" + qs.join("&")).catch(function () {
         Api._fallback = true;
-        var all = window.Mock.getImages();
+        var all = window.Mock.getImages().map(im => ({ ...im, _mock: true }));
         var off = opts.offset || 0, lim = opts.limit || 60;
         return ok({
           items: all.slice(off, off + lim),
@@ -121,9 +121,10 @@
       });
     },
     deleteImages: function (ids) {
-      return req("api/images/batch-delete", { method: "POST", body: ids }).catch(function (e) {
-        throw e;
-      });
+      return req("api/images/batch-delete", { method: "POST", body: ids });
+    },
+    copyImages: function (ids, destination) {
+      return req("api/images/batch-copy", { method: "POST", body: { ids: ids, destination: destination } });
     },
 
     scoreImage: function (id) {

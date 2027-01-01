@@ -1,6 +1,6 @@
 [project]
 name = "artmirror"
-version = "1.1.0"
+version = "1.2.0"
 description = "画镜 Plus — ComfyUI 图片与工作流图库"
 requires-python = ">=3.11"
 dependencies = [

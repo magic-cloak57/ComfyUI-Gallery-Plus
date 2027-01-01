@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import case, exists, func
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
@@ -21,7 +22,7 @@ from ..models import (
     Tag,
     WorkflowMeta,
 )
-from ..services import meta_service, llm, watcher
+from ..services import file_copy, meta_service, llm, watcher
 
 router = APIRouter(prefix="/api/images", tags=["images"])
 
@@ -498,18 +499,62 @@ def delete_image(image_id: int, session: Session = Depends(get_session)):
 @router.post("/batch-delete")
 def batch_delete_images(ids: list[int] = Body(...), session: Session = Depends(get_session)):
     """批量删除图片：逐张把物理文件移入系统废纸篓并软删入库记录。"""
-    if not ids:
-        return {"ok": True, "moved": 0, "moved_to_trash": True}
-    moved = 0
-    for image_id in ids:
+    deleted = []
+    missing = []
+    failed = []
+    for image_id in dict.fromkeys(ids):
         im = session.get(ImageAsset, image_id)
         if im is None or im.is_deleted:
+            missing.append(image_id)
             continue
-        _delete_image(session, im)
-        moved += 1
-    if moved:
+        try:
+            _delete_image(session, im)
+        except (HTTPException, OSError) as exc:
+            error = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            failed.append({"id": image_id, "name": im.file_name, "error": error})
+        else:
+            deleted.append(image_id)
+    if deleted:
         watcher.bump()
-    return {"ok": True, "moved": moved, "moved_to_trash": True}
+    return {
+        "ok": not failed, "moved": len(deleted), "moved_to_trash": True,
+        "deletedIds": deleted, "missingIds": missing, "failed": failed,
+    }
+
+
+class BatchCopyRequest(BaseModel):
+    ids: list[int]
+    destination: str
+
+
+@router.post("/batch-copy")
+def batch_copy_images(body: BatchCopyRequest, session: Session = Depends(get_session)):
+    """Copy to an existing directory on the gallery server."""
+    try:
+        folder = Path(body.destination.strip()).expanduser()
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError("目标文件夹无效")
+        folder = folder.resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(400, "请输入已存在的本机文件夹的绝对路径") from exc
+
+    copied = []
+    failed = []
+    for image_id in dict.fromkeys(body.ids):
+        im = session.get(ImageAsset, image_id)
+        if im is None or im.is_deleted:
+            failed.append({"id": image_id, "error": "图片已不在图库中"})
+            continue
+        source = Path(im.abs_path)
+        try:
+            if not source.is_file():
+                raise FileNotFoundError("找不到原始图片")
+            name = file_copy.copy_image(source, folder)
+        except OSError as exc:
+            failed.append({"id": image_id, "name": im.file_name, "error": str(exc)})
+        else:
+            copied.append({"id": image_id, "name": name})
+    return {"copied": copied, "failed": failed}
 
 
 def _delete_image(session: Session, im: ImageAsset) -> None:

@@ -18,6 +18,9 @@ git clone https://github.com/magic-cloak57/ComfyUI-Gallery-Plus.git custom_nodes
 - 显示生成使用的主模型、Lora Manager 中启用的 LoRA 及其权重。模型和 CLIP 权重不同时分别显示。
 - 按图片文件修改时间倒序排列，通过文件监听更新图库。
 - 在新的 ComfyUI 工作流标签页预览节点和连线，也可使用独立网页预览。
+- 在平铺或沉浸视图打开「批量操作」，可单击多选、框选或全选已加载的图片。支持复制到本机已有文件夹、压缩和确认后移入回收站。
+
+批量复制会保留原图及同名 TXT 提示词文件。遇到同名文件时自动编号。
 
 独立网页模式可在仓库目录运行 `uv run --no-dev uvicorn launchers.web.main:app --host 127.0.0.1 --port 8000`，再打开 `http://127.0.0.1:8000/`。
 
